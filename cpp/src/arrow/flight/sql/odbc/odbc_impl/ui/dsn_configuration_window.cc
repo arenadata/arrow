@@ -30,7 +30,17 @@
 #include <sql.h>
 #include <sstream>
 
+#ifndef BOOST_NO_CXX98_FUNCTION_BASE
+#  define BOOST_NO_CXX98_FUNCTION_BASE  // ARROW-17805
+#endif
+#include <boost/algorithm/string.hpp>
+
 #define COMMON_TAB 0
+
+// Entries of the authentication type combo box.
+#define AUTH_BASIC 0
+#define AUTH_TOKEN 1
+#define AUTH_KERBEROS 2
 #define ADVANCED_TAB 1
 
 namespace arrow::flight::sql::odbc {
@@ -191,6 +201,7 @@ int DsnConfigurationWindow::CreateAuthSettingsGroup(int pos_x, int pos_y, int si
                      L"Authentication Type:", ChildId::AUTH_TYPE_COMBOBOX);
   auth_type_combo_box_->AddString(L"Basic Authentication");
   auth_type_combo_box_->AddString(L"Token Authentication");
+  auth_type_combo_box_->AddString(L"Kerberos Authentication");
 
   row_pos += INTERVAL + ROW_HEIGHT;
 
@@ -222,7 +233,12 @@ int DsnConfigurationWindow::CreateAuthSettingsGroup(int pos_x, int pos_y, int si
   auth_token_edit_->SetEnabled(false);
 
   // Ensure the right elements are selected.
-  auth_type_combo_box_->SetSelection(token.empty() ? 0 : 1);
+  const bool kerberos = boost::algorithm::iequals(
+      boost::algorithm::trim_copy(config_.Get(FlightSqlConnection::AUTH_TYPE)),
+      "kerberos");
+  auth_type_combo_box_->SetSelection(kerberos         ? AUTH_KERBEROS
+                                     : token.empty() ? AUTH_BASIC
+                                                     : AUTH_TOKEN);
   CheckAuthType();
 
   row_pos += INTERVAL + ROW_HEIGHT;
@@ -393,11 +409,17 @@ void DsnConfigurationWindow::CheckEnableOk() {
   bool enable_ok = !name_edit_->IsTextEmpty();
   enable_ok = enable_ok && !server_edit_->IsTextEmpty();
   enable_ok = enable_ok && !port_edit_->IsTextEmpty();
-  if (auth_token_edit_->IsEnabled()) {
-    enable_ok = enable_ok && !auth_token_edit_->IsTextEmpty();
-  } else {
-    enable_ok = enable_ok && !user_edit_->IsTextEmpty();
-    enable_ok = enable_ok && !password_edit_->IsTextEmpty();
+  switch (auth_type_combo_box_->GetSelection()) {
+    case AUTH_BASIC:
+      enable_ok = enable_ok && !user_edit_->IsTextEmpty();
+      enable_ok = enable_ok && !password_edit_->IsTextEmpty();
+      break;
+    case AUTH_TOKEN:
+      enable_ok = enable_ok && !auth_token_edit_->IsTextEmpty();
+      break;
+    default:
+      // Kerberos: the identity comes from the ticket cache, nothing to enter.
+      break;
   }
 
   test_button_->SetEnabled(enable_ok);
@@ -425,14 +447,20 @@ void DsnConfigurationWindow::SaveParameters(Configuration& target_config) {
     throw DriverException("Invalid port value.");
   }
 
-  if (0 == auth_type_combo_box_->GetSelection()) {
-    user_edit_->GetText(text);
-    target_config.Set(FlightSqlConnection::UID, text);
-    password_edit_->GetText(text);
-    target_config.Set(FlightSqlConnection::PWD, text);
-  } else {
-    auth_token_edit_->GetText(text);
-    target_config.Set(FlightSqlConnection::TOKEN, text);
+  switch (auth_type_combo_box_->GetSelection()) {
+    case AUTH_BASIC:
+      user_edit_->GetText(text);
+      target_config.Set(FlightSqlConnection::UID, text);
+      password_edit_->GetText(text);
+      target_config.Set(FlightSqlConnection::PWD, text);
+      break;
+    case AUTH_TOKEN:
+      auth_token_edit_->GetText(text);
+      target_config.Set(FlightSqlConnection::TOKEN, text);
+      break;
+    default:
+      target_config.Set(FlightSqlConnection::AUTH_TYPE, std::string("kerberos"));
+      break;
   }
 
   if (enable_encryption_check_box_->IsChecked()) {
@@ -461,10 +489,10 @@ void DsnConfigurationWindow::SaveParameters(Configuration& target_config) {
 }
 
 void DsnConfigurationWindow::CheckAuthType() {
-  const bool is_basic = COMMON_TAB == auth_type_combo_box_->GetSelection();
-  user_edit_->SetEnabled(is_basic);
-  password_edit_->SetEnabled(is_basic);
-  auth_token_edit_->SetEnabled(!is_basic);
+  const int auth_type = auth_type_combo_box_->GetSelection();
+  user_edit_->SetEnabled(auth_type == AUTH_BASIC);
+  password_edit_->SetEnabled(auth_type == AUTH_BASIC);
+  auth_token_edit_->SetEnabled(auth_type == AUTH_TOKEN);
 }
 
 bool DsnConfigurationWindow::OnMessage(UINT msg, WPARAM wparam, LPARAM lparam) {

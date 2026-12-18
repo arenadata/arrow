@@ -26,6 +26,9 @@
 
 namespace arrow::flight::sql::odbc {
 
+class BearerTokenMiddlewareFactory;
+class SpnegoTokenProvider;
+
 class FlightSqlAuthMethod {
  public:
   virtual ~FlightSqlAuthMethod() = default;
@@ -35,9 +38,23 @@ class FlightSqlAuthMethod {
 
   virtual std::string GetUser() { return std::string(); }
 
+  /// \brief Selects the authentication method for the connection properties.
+  /// \param bearer_factory the client's bearer token middleware; required for
+  ///        authType=kerberos (see IsKerberos), unused otherwise.
   static std::unique_ptr<FlightSqlAuthMethod> FromProperties(
       const std::unique_ptr<FlightClient>& client,
-      const Connection::ConnPropertyMap& properties);
+      const Connection::ConnPropertyMap& properties,
+      std::shared_ptr<BearerTokenMiddlewareFactory> bearer_factory = nullptr);
+
+  /// \brief Whether the properties select a Kerberos login (authType=kerberos).
+  static bool IsKerberos(const Connection::ConnPropertyMap& properties);
+
+  /// \brief The Kerberos login with a given token provider for service/host.
+  /// \note FromProperties uses it for authType=kerberos; visible for testing.
+  static std::unique_ptr<FlightSqlAuthMethod> MakeKerberos(
+      FlightClient& client, std::shared_ptr<BearerTokenMiddlewareFactory> bearer_factory,
+      std::unique_ptr<SpnegoTokenProvider> provider, std::string service,
+      std::string host);
 
  protected:
   FlightSqlAuthMethod() = default;

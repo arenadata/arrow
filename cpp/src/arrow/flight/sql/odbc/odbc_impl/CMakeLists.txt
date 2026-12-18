@@ -51,6 +51,8 @@ add_library(arrow_odbc_spi_impl STATIC
             error_codes.h
             exceptions.cc
             exceptions.h
+            bearer_token_middleware.cc
+            bearer_token_middleware.h
             flight_sql_auth_method.cc
             flight_sql_auth_method.h
             flight_sql_connection.cc
@@ -104,6 +106,9 @@ add_library(arrow_odbc_spi_impl STATIC
             spi/result_set.h
             spi/result_set_metadata.h
             spi/statement.h
+            spnego_token_provider.cc
+            spnego_token_provider.h
+            gssapi_token_provider.cc
             system_dsn.cc
             system_dsn.h
             system_trust_store.cc
@@ -127,7 +132,13 @@ if(WIN32)
                          ui/dsn_configuration_window.h
                          ui/window.cc
                          ui/window.h
+                         sspi_token_provider.cc
                          win_system_dsn.cc)
+  # SSPI for Kerberos logins (krbProvider=sspi)
+  target_link_libraries(arrow_odbc_spi_impl PRIVATE secur32)
+else()
+  # dlopen of the GSSAPI library for Kerberos logins
+  target_link_libraries(arrow_odbc_spi_impl PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 if(WIN32)
@@ -201,6 +212,7 @@ add_arrow_test(odbc_spi_impl_test
                accessors/time_array_accessor_test.cc
                accessors/timestamp_array_accessor_test.cc
                flight_sql_connection_test.cc
+               kerberos_auth_test.cc
                flight_sql_stream_chunk_buffer_test.cc
                parse_table_types_test.cc
                json_converter_test.cc

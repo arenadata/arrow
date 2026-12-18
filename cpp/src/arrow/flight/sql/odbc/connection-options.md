@@ -55,6 +55,11 @@ useWideChar   = true
 | `password` | The password for authentication to the server. | `NONE` |
 | `pwd` | The password for authentication to the server. | `NONE` |
 | `token` | The personal access token for authentication to the server. | `NONE` |
+| `authType` | `kerberos` for a Kerberos login (see below). Not set: `user`/`password` if given, else `token` if given, else no authentication. | `NONE` |
+| `krbServiceName` | Kerberos: service part of the server principal. | `HTTP` |
+| `krbHostFQDN` | Kerberos: host part of the server principal; set it when `host` is an IP address or an alias. | value of `host` |
+| `krbProvider` | Kerberos implementation: `auto`, `mit` (or `gssapi`), `sspi` (Windows only). | `auto` |
+| `krbGssapiLibrary` | Kerberos: path of the GSSAPI library to load instead of the default one. | `NONE` |
 | `useEncryption` | Setting to determine if an SSL-encrypted connection should be used. | `true` |
 | `disableCertificateVerification` | Setting to determine if the driver should verify the host certificate against the trust store. | `false` |
 | `trustedCerts` | The full path of the .pem file containing certificates for the purpose of verifying the server. | `NONE` |
@@ -62,3 +67,32 @@ useWideChar   = true
 | `stringColumnLength` | Maximum length of a string column. Some apps may require a lower length. | `NONE` |
 | `useWideChar` | Setting to determine if wide characters should be used. Important for Unicode applications. | `true` on Windows, `false` on macOS & Linux |
 | `chunkBufferCapacity` | Capacity of a chunk buffer. Larger values will improve throughput at the cost of increased memory usage. | 5 |
+
+## Kerberos Authentication
+
+With `authType=kerberos` the driver logs in with a Kerberos ticket instead of a user name and password. It sends an `authorization: Negotiate <token>` header (SPNEGO, as HTTP clients do) with a Flight `Handshake` for the service principal `<krbServiceName>/<krbHostFQDN>` (by default `HTTP/<host>`), and uses the bearer token the server returns in the `authorization` header for the later calls. The server must accept the token in one round, without mutual authentication. `user`, `password`, `uid`, `pwd` and `token` must not be set.
+
+The ticket comes from:
+
+- `mit` / `gssapi`: GSSAPI, loaded at run time, with the ticket cache of `kinit`. On Windows this is MIT Kerberos for Windows (`gssapi64.dll` from `%ProgramFiles%\MIT\Kerberos\bin`, else from `PATH`); on Linux `libgssapi_krb5.so.2` (MIT) or `libgssapi.so.3` (Heimdal); on macOS the system GSS framework. `krbGssapiLibrary` selects another library.
+- `sspi` (Windows): the Kerberos tickets of the Windows logon session, e.g. a domain logon. Only the Kerberos package is used, never NTLM.
+- `auto`: GSSAPI when its ticket cache has a valid ticket; else (or if that login fails), on Windows, SSPI. The driver never opens the MIT Kerberos for Windows "Get Ticket" dialog: without a ticket it reports an error (run `kinit`) or uses SSPI.
+
+The user reported by `SQL_USER_NAME` is the client principal.
+
+### Sample Connection String (Kerberos)
+```
+driver={Apache Arrow Flight SQL ODBC Driver};host=flight.example.com;port=32010;authType=kerberos;
+```
+
+### Sample DSN (Kerberos)
+```
+[Apache Arrow Flight SQL Kerberos]
+driver        = Apache Arrow Flight SQL ODBC Driver
+host          = flight.example.com
+port          = 32010
+authType      = kerberos
+krbProvider   = mit
+```
+
+In the Windows DSN dialog, choose the authentication type "Kerberos Authentication" (it sets `authType=kerberos`; user, password and token are then not used); `krbServiceName`, `krbHostFQDN`, `krbProvider` and `krbGssapiLibrary` are set as advanced properties.

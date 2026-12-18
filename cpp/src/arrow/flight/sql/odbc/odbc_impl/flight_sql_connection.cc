@@ -21,6 +21,7 @@
 
 #include "arrow/flight/client_cookie_middleware.h"
 #include "arrow/flight/sql/odbc/odbc_impl/address_info.h"
+#include "arrow/flight/sql/odbc/odbc_impl/bearer_token_middleware.h"
 #include "arrow/flight/sql/odbc/odbc_impl/flight_sql_auth_method.h"
 #include "arrow/flight/sql/odbc/odbc_impl/flight_sql_ssl_config.h"
 #include "arrow/flight/sql/odbc/odbc_impl/flight_sql_statement.h"
@@ -56,6 +57,7 @@ const std::vector<std::string_view> FlightSqlConnection::ALL_KEYS = {
     FlightSqlConnection::HOST,
     FlightSqlConnection::PORT,
     FlightSqlConnection::TOKEN,
+    FlightSqlConnection::AUTH_TYPE,
     FlightSqlConnection::UID,
     FlightSqlConnection::USER_ID,
     FlightSqlConnection::PWD,
@@ -99,6 +101,10 @@ inline std::string GetCerts() { return ""; }
 
 #endif
 
+// Properties the driver handles itself; the others are sent to the server as call
+// headers. authType is set by the DSN dialog's authentication type (so it is in
+// ALL_KEYS); the krb* properties are not in ALL_KEYS, so that the dialog lists and
+// keeps them as advanced properties.
 const std::set<std::string_view, CaseInsensitiveComparator> BUILT_IN_PROPERTIES = {
     FlightSqlConnection::DRIVER,
     FlightSqlConnection::DSN,
@@ -110,6 +116,11 @@ const std::set<std::string_view, CaseInsensitiveComparator> BUILT_IN_PROPERTIES 
     FlightSqlConnection::PASSWORD,
     FlightSqlConnection::PWD,
     FlightSqlConnection::TOKEN,
+    FlightSqlConnection::AUTH_TYPE,
+    FlightSqlConnection::KRB_SERVICE_NAME,
+    FlightSqlConnection::KRB_HOST_FQDN,
+    FlightSqlConnection::KRB_PROVIDER,
+    FlightSqlConnection::KRB_GSSAPI_LIBRARY,
     FlightSqlConnection::USE_ENCRYPTION,
     FlightSqlConnection::DISABLE_CERTIFICATE_VERIFICATION,
     FlightSqlConnection::TRUSTED_CERTS,
@@ -157,6 +168,11 @@ void FlightSqlConnection::Connect(const ConnPropertyMap& properties,
     Location location = BuildLocation(properties, missing_attr, flight_ssl_configs);
     client_options_ =
         BuildFlightClientOptions(properties, missing_attr, flight_ssl_configs);
+    bearer_factory_.reset();
+    if (FlightSqlAuthMethod::IsKerberos(properties)) {
+      bearer_factory_ = std::make_shared<BearerTokenMiddlewareFactory>();
+      client_options_.middleware.push_back(bearer_factory_);
+    }
 
     std::unique_ptr<FlightClient> flight_client;
     ThrowIfNotOK(FlightClient::Connect(location, client_options_).Value(&flight_client));
@@ -164,7 +180,7 @@ void FlightSqlConnection::Connect(const ConnPropertyMap& properties,
     PopulateCallOptions(properties);
 
     std::unique_ptr<FlightSqlAuthMethod> auth_method =
-        FlightSqlAuthMethod::FromProperties(flight_client, properties);
+        FlightSqlAuthMethod::FromProperties(flight_client, properties, bearer_factory_);
     auth_method->Authenticate(*this, call_options_);
 
     sql_client_.reset(new FlightSqlClient(std::move(flight_client)));
