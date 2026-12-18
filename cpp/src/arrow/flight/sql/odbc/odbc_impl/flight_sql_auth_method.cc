@@ -18,14 +18,19 @@
 #include "arrow/flight/sql/odbc/odbc_impl/flight_sql_auth_method.h"
 
 #include "arrow/flight/client.h"
+#include "arrow/flight/sql/odbc/odbc_impl/bearer_token_middleware.h"
 #include "arrow/flight/sql/odbc/odbc_impl/exceptions.h"
 #include "arrow/flight/sql/odbc/odbc_impl/flight_sql_connection.h"
 #include "arrow/flight/sql/odbc/odbc_impl/platform.h"
+#include "arrow/flight/sql/odbc/odbc_impl/spnego_token_provider.h"
 #include "arrow/result.h"
 #include "arrow/status.h"
 
 #include <optional>
 #include <utility>
+
+#define BOOST_NO_CXX98_FUNCTION_BASE  // ARROW-17805
+#include <boost/algorithm/string.hpp>
 
 namespace arrow::flight::sql::odbc {
 
@@ -137,11 +142,136 @@ class TokenAuthMethod : public FlightSqlAuthMethod {
     }
   }
 };
+
+/// Kerberos: sends "authorization: Negotiate <token>" with a Handshake and uses the
+/// bearer token of the reply for the later calls, as HTTP SPNEGO clients do. The
+/// token comes from GSSAPI (MIT Kerberos for Windows, libgssapi_krb5) or Windows
+/// SSPI; the server must accept it in one round (no mutual authentication).
+class KerberosAuthMethod : public FlightSqlAuthMethod {
+ public:
+  KerberosAuthMethod(FlightClient& client,
+                     std::shared_ptr<BearerTokenMiddlewareFactory> bearer_factory,
+                     std::unique_ptr<SpnegoTokenProvider> provider, std::string service,
+                     std::string host)
+      : client_(client),
+        bearer_factory_(std::move(bearer_factory)),
+        provider_(std::move(provider)),
+        service_(std::move(service)),
+        host_(std::move(host)) {}
+
+  void Authenticate(FlightSqlConnection& connection,
+                    FlightCallOptions& call_options) override {
+    SpnegoToken token = provider_->Create(service_, host_);
+    user_ = token.client_principal;
+
+    FlightCallOptions auth_call_options = call_options;
+    const std::optional<Connection::Attribute>& login_timeout =
+        connection.GetAttribute(Connection::LOGIN_TIMEOUT);
+    if (login_timeout && boost::get<uint32_t>(*login_timeout) > 0) {
+      auth_call_options.timeout = TimeoutDuration{
+          static_cast<double>(boost::get<uint32_t>(*login_timeout))};
+    }
+    // The Negotiate header is only for this call: a Kerberos authenticator is
+    // accepted once (replay cache), the later calls use the bearer token.
+    auth_call_options.headers.emplace_back("authorization",
+                                           "Negotiate " + token.base64_token);
+
+    bearer_factory_->Reset();
+    const Status status = client_.Authenticate(
+        auth_call_options, std::unique_ptr<ClientAuthHandler>(new NoOpClientAuthHandler()));
+    const std::string who = (user_.empty() ? std::string("Kerberos") : user_) + " (" +
+                            token.provider + ", " + service_ + "/" + host_ + ")";
+    if (!status.ok()) {
+      const auto& flight_status = FlightStatusDetail::UnwrapStatus(status);
+      if (flight_status != nullptr) {
+        if (flight_status->code() == FlightStatusCode::Unauthenticated) {
+          throw AuthenticationException("Kerberos login of " + who +
+                                        " rejected by the server: " + status.message());
+        } else if (flight_status->code() == FlightStatusCode::Unavailable) {
+          throw CommunicationException(status.message());
+        }
+      }
+      throw DriverException(status.message());
+    }
+
+    std::optional<std::string> bearer = bearer_factory_->GetAuthorization();
+    if (!bearer) {
+      throw AuthenticationException("Kerberos login of " + who +
+                                    ": the server returned no bearer token");
+    }
+    call_options.headers.emplace_back("authorization", *bearer);
+  }
+
+  std::string GetUser() override { return user_; }
+
+ private:
+  FlightClient& client_;
+  std::shared_ptr<BearerTokenMiddlewareFactory> bearer_factory_;
+  std::unique_ptr<SpnegoTokenProvider> provider_;
+  std::string service_;
+  std::string host_;
+  std::string user_;
+};
+
+std::string GetProperty(const Connection::ConnPropertyMap& properties,
+                        std::string_view key) {
+  auto it = properties.find(std::string(key));
+  return it == properties.end() ? std::string()
+                                : boost::algorithm::trim_copy(it->second);
+}
 }  // namespace
+
+std::unique_ptr<FlightSqlAuthMethod> FlightSqlAuthMethod::MakeKerberos(
+    FlightClient& client, std::shared_ptr<BearerTokenMiddlewareFactory> bearer_factory,
+    std::unique_ptr<SpnegoTokenProvider> provider, std::string service,
+    std::string host) {
+  return std::make_unique<KerberosAuthMethod>(client, std::move(bearer_factory),
+                                              std::move(provider), std::move(service),
+                                              std::move(host));
+}
+
+bool FlightSqlAuthMethod::IsKerberos(const Connection::ConnPropertyMap& properties) {
+  return boost::algorithm::iequals(
+      GetProperty(properties, FlightSqlConnection::AUTH_TYPE), "kerberos");
+}
 
 std::unique_ptr<FlightSqlAuthMethod> FlightSqlAuthMethod::FromProperties(
     const std::unique_ptr<FlightClient>& client,
-    const Connection::ConnPropertyMap& properties) {
+    const Connection::ConnPropertyMap& properties,
+    std::shared_ptr<BearerTokenMiddlewareFactory> bearer_factory) {
+  const std::string auth_type = GetProperty(properties, FlightSqlConnection::AUTH_TYPE);
+  if (IsKerberos(properties)) {
+    for (auto key : {FlightSqlConnection::USER, FlightSqlConnection::USER_ID,
+                     FlightSqlConnection::UID, FlightSqlConnection::PASSWORD,
+                     FlightSqlConnection::PWD, FlightSqlConnection::TOKEN}) {
+      if (properties.find(std::string(key)) != properties.end()) {
+        throw DriverException("authType=kerberos cannot be combined with " +
+                              std::string(key) +
+                              ": the Kerberos ticket is the identity. Remove it from "
+                              "the DSN or the connection string");
+      }
+    }
+    if (bearer_factory == nullptr) {
+      throw DriverException("Kerberos login needs the bearer token middleware");
+    }
+    std::string service = GetProperty(properties, FlightSqlConnection::KRB_SERVICE_NAME);
+    std::string host = GetProperty(properties, FlightSqlConnection::KRB_HOST_FQDN);
+    if (service.empty()) service = "HTTP";
+    if (host.empty()) host = GetProperty(properties, FlightSqlConnection::HOST);
+    KerberosProvider provider =
+        ParseKerberosProvider(GetProperty(properties, FlightSqlConnection::KRB_PROVIDER));
+    std::string gssapi_lib =
+        GetProperty(properties, FlightSqlConnection::KRB_GSSAPI_LIBRARY);
+    return MakeKerberos(*client, std::move(bearer_factory),
+                        MakeSpnegoTokenProvider(provider, gssapi_lib), std::move(service),
+                        std::move(host));
+  }
+  if (!auth_type.empty()) {
+    throw DriverException("Invalid authType: " + auth_type +
+                          " (expected kerberos, or no value for user/password, token "
+                          "or no authentication)");
+  }
+
   // Check if should use user-password authentication
   auto it_user = properties.find(FlightSqlConnection::USER);
   if (it_user == properties.end()) {
