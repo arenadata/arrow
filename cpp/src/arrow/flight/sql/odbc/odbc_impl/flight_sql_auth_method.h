@@ -39,6 +39,8 @@ class FlightSqlAuthMethod {
   virtual std::string GetUser() { return std::string(); }
 
   /// \brief Selects the authentication method for the connection properties.
+  /// \param client the Flight client used for authentication.
+  /// \param properties the connection properties that determine how to authenticate.
   /// \param bearer_factory the client's bearer token middleware; required for
   ///        authType=kerberos (see IsKerberos), unused otherwise.
   static std::unique_ptr<FlightSqlAuthMethod> FromProperties(
