@@ -168,8 +168,8 @@ class KerberosAuthMethod : public FlightSqlAuthMethod {
     const std::optional<Connection::Attribute>& login_timeout =
         connection.GetAttribute(Connection::LOGIN_TIMEOUT);
     if (login_timeout && boost::get<uint32_t>(*login_timeout) > 0) {
-      auth_call_options.timeout = TimeoutDuration{
-          static_cast<double>(boost::get<uint32_t>(*login_timeout))};
+      auth_call_options.timeout =
+          TimeoutDuration{static_cast<double>(boost::get<uint32_t>(*login_timeout))};
     }
     // The Negotiate header is only for this call: a Kerberos authenticator is
     // accepted once (replay cache), the later calls use the bearer token.
@@ -178,7 +178,8 @@ class KerberosAuthMethod : public FlightSqlAuthMethod {
 
     bearer_factory_->Reset();
     const Status status = client_.Authenticate(
-        auth_call_options, std::unique_ptr<ClientAuthHandler>(new NoOpClientAuthHandler()));
+        auth_call_options,
+        std::unique_ptr<ClientAuthHandler>(new NoOpClientAuthHandler()));
     const std::string who = (user_.empty() ? std::string("Kerberos") : user_) + " (" +
                             token.provider + ", " + service_ + "/" + host_ + ")";
     if (!status.ok()) {
@@ -216,8 +217,7 @@ class KerberosAuthMethod : public FlightSqlAuthMethod {
 std::string GetProperty(const Connection::ConnPropertyMap& properties,
                         std::string_view key) {
   auto it = properties.find(std::string(key));
-  return it == properties.end() ? std::string()
-                                : boost::algorithm::trim_copy(it->second);
+  return it == properties.end() ? std::string() : boost::algorithm::trim_copy(it->second);
 }
 }  // namespace
 

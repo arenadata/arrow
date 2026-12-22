@@ -91,25 +91,27 @@ unsigned char kSpnegoBytes[] = {0x2b, 0x06, 0x01, 0x05, 0x05, 0x02};
 GssOidDesc kSpnego = {sizeof(kSpnegoBytes), kSpnegoBytes};
 
 using ImportNameFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, GssBufferDesc*,
-                                                    GssOidDesc*, GssName*);
-using InitSecContextFn = OM_uint32(ODBC_GSS_CALLCONV*)(
-    OM_uint32*, GssCred, GssCtx*, GssName, GssOidDesc*, OM_uint32, OM_uint32, void*,
-    GssBufferDesc*, GssOidDesc**, GssBufferDesc*, OM_uint32*, OM_uint32*);
+                                                   GssOidDesc*, GssName*);
+using InitSecContextFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, GssCred, GssCtx*,
+                                                       GssName, GssOidDesc*, OM_uint32,
+                                                       OM_uint32, void*, GssBufferDesc*,
+                                                       GssOidDesc**, GssBufferDesc*,
+                                                       OM_uint32*, OM_uint32*);
 using InquireCredFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, GssCred, GssName*,
-                                                     OM_uint32*, int*, void**);
-using DisplayNameFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, GssName,
-                                                     GssBufferDesc*, GssOidDesc**);
+                                                    OM_uint32*, int*, void**);
+using DisplayNameFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, GssName, GssBufferDesc*,
+                                                    GssOidDesc**);
 using DisplayStatusFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, OM_uint32, int,
-                                                       GssOidDesc*, OM_uint32*,
-                                                       GssBufferDesc*);
+                                                      GssOidDesc*, OM_uint32*,
+                                                      GssBufferDesc*);
 using ReleaseBufferFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, GssBufferDesc*);
 using ReleaseNameFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, GssName*);
 using DeleteSecContextFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, GssCtx*,
-                                                          GssBufferDesc*);
+                                                         GssBufferDesc*);
 using ReleaseCredFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, GssCred*);
 // gss_krb5_import_cred(minor, ccache, keytab_principal, keytab, cred)
 using ImportCredFn = OM_uint32(ODBC_GSS_CALLCONV*)(OM_uint32*, void*, void*, void*,
-                                                    GssCred*);
+                                                   GssCred*);
 
 // The few krb5 functions used to open the default credential cache (MIT Kerberos
 // for Windows only, see InitiatorCred).
@@ -289,8 +291,8 @@ std::vector<std::string> DefaultLibraryPaths() {
 #ifdef _WIN32
 std::wstring Widen(const std::string& s) {
   if (s.empty()) return std::wstring();
-  int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()),
-                              nullptr, 0);
+  int n =
+      MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
   std::wstring w(n, L'\0');
   MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
   return w;
@@ -300,11 +302,11 @@ void* OpenLibrary(const std::string& path) {
   std::wstring wpath = Widen(path);
   // With a full path, load the library's dependencies (krb5_64.dll, ...) from its
   // own directory.
-  bool full_path = path.find('\\') != std::string::npos ||
-                   path.find('/') != std::string::npos;
-  HMODULE h = full_path ? LoadLibraryExW(wpath.c_str(), nullptr,
-                                         LOAD_WITH_ALTERED_SEARCH_PATH)
-                        : LoadLibraryW(wpath.c_str());
+  bool full_path =
+      path.find('\\') != std::string::npos || path.find('/') != std::string::npos;
+  HMODULE h = full_path
+                  ? LoadLibraryExW(wpath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)
+                  : LoadLibraryW(wpath.c_str());
   return reinterpret_cast<void*>(h);
 }
 
@@ -418,8 +420,8 @@ class GssapiTokenProvider : public SpnegoTokenProvider {
 
     InitiatorCred cred(*gss);
     if (!cred.ok()) {
-      throw AuthenticationException("Kerberos (GSSAPI, " + gss->path + "): " +
-                                    cred.error());
+      throw AuthenticationException("Kerberos (GSSAPI, " + gss->path +
+                                    "): " + cred.error());
     }
 
     const std::string target = service + "@" + host;
@@ -428,8 +430,8 @@ class GssapiTokenProvider : public SpnegoTokenProvider {
     GssName name = nullptr;
     OM_uint32 major = gss->import_name(&minor, &name_buf, &kNtHostbased, &name);
     if (GssError(major)) {
-      throw AuthenticationException("Kerberos (GSSAPI): invalid service name " +
-                                    target + ": " + gss->StatusText(major, minor));
+      throw AuthenticationException("Kerberos (GSSAPI): invalid service name " + target +
+                                    ": " + gss->StatusText(major, minor));
     }
 
     GssCtx ctx = nullptr;

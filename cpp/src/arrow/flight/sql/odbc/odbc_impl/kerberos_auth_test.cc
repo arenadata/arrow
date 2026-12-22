@@ -190,16 +190,16 @@ TEST(KerberosPropertiesTest, IsKerberos) {
   EXPECT_TRUE(FlightSqlAuthMethod::IsKerberos(
       {{std::string(FlightSqlConnection::AUTH_TYPE), " Kerberos "}}));
   EXPECT_FALSE(FlightSqlAuthMethod::IsKerberos({}));
-  EXPECT_FALSE(FlightSqlAuthMethod::IsKerberos(
-      {{std::string(FlightSqlConnection::TOKEN), "t"}}));
+  EXPECT_FALSE(
+      FlightSqlAuthMethod::IsKerberos({{std::string(FlightSqlConnection::TOKEN), "t"}}));
 }
 
 TEST(KerberosPropertiesTest, RejectsCredentialsWithKerberos) {
   auto client = UnconnectedClient();
   auto factory = std::make_shared<BearerTokenMiddlewareFactory>();
-  for (auto key : {FlightSqlConnection::UID, FlightSqlConnection::PWD,
-                   FlightSqlConnection::USER, FlightSqlConnection::PASSWORD,
-                   FlightSqlConnection::TOKEN}) {
+  for (auto key :
+       {FlightSqlConnection::UID, FlightSqlConnection::PWD, FlightSqlConnection::USER,
+        FlightSqlConnection::PASSWORD, FlightSqlConnection::TOKEN}) {
     Connection::ConnPropertyMap properties = {
         {std::string(FlightSqlConnection::AUTH_TYPE), "kerberos"},
         {std::string(FlightSqlConnection::HOST), "flight.example.com"},
@@ -213,10 +213,10 @@ TEST(KerberosPropertiesTest, RejectsCredentialsWithKerberos) {
 TEST(KerberosPropertiesTest, InvalidValues) {
   auto client = UnconnectedClient();
   auto factory = std::make_shared<BearerTokenMiddlewareFactory>();
-  EXPECT_THROW(FlightSqlAuthMethod::FromProperties(
-                   client, {{std::string(FlightSqlConnection::AUTH_TYPE), "ntlm"}},
-                   factory),
-               DriverException);
+  EXPECT_THROW(
+      FlightSqlAuthMethod::FromProperties(
+          client, {{std::string(FlightSqlConnection::AUTH_TYPE), "ntlm"}}, factory),
+      DriverException);
   EXPECT_THROW(FlightSqlAuthMethod::FromProperties(
                    client,
                    {{std::string(FlightSqlConnection::AUTH_TYPE), "kerberos"},
@@ -224,10 +224,10 @@ TEST(KerberosPropertiesTest, InvalidValues) {
                    factory),
                DriverException);
   // the connection always passes the middleware for Kerberos; without it: an error
-  EXPECT_THROW(FlightSqlAuthMethod::FromProperties(
-                   client, {{std::string(FlightSqlConnection::AUTH_TYPE), "kerberos"}},
-                   nullptr),
-               DriverException);
+  EXPECT_THROW(
+      FlightSqlAuthMethod::FromProperties(
+          client, {{std::string(FlightSqlConnection::AUTH_TYPE), "kerberos"}}, nullptr),
+      DriverException);
 }
 
 TEST(KerberosPropertiesTest, OtherMethodsUnchanged) {
@@ -259,9 +259,8 @@ TEST_F(KerberosLoginTest, LoginUsesBearerToken) {
   ASSERT_NO_FATAL_FAILURE(StartServer(/*send_bearer=*/true));
   auto provider = std::make_unique<FakeTokenProvider>();
   FakeTokenProvider* provider_ptr = provider.get();
-  auto method = FlightSqlAuthMethod::MakeKerberos(*client_, bearer_factory_,
-                                                  std::move(provider), "HTTP",
-                                                  "flight.example.com");
+  auto method = FlightSqlAuthMethod::MakeKerberos(
+      *client_, bearer_factory_, std::move(provider), "HTTP", "flight.example.com");
   FlightSqlConnection connection(OdbcVersion::V_3);
   FlightCallOptions call_options;
   method->Authenticate(connection, call_options);

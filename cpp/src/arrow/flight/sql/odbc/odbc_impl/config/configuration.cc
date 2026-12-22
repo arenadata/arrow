@@ -145,8 +145,7 @@ void Configuration::LoadDsn(const std::string& dsn) {
   Set(FlightSqlConnection::HOST, ReadDsnString(dsn, FlightSqlConnection::HOST));
   Set(FlightSqlConnection::PORT, ReadDsnString(dsn, FlightSqlConnection::PORT));
   Set(FlightSqlConnection::TOKEN, ReadDsnString(dsn, FlightSqlConnection::TOKEN));
-  Set(FlightSqlConnection::AUTH_TYPE,
-      ReadDsnString(dsn, FlightSqlConnection::AUTH_TYPE));
+  Set(FlightSqlConnection::AUTH_TYPE, ReadDsnString(dsn, FlightSqlConnection::AUTH_TYPE));
   Set(FlightSqlConnection::UID, ReadDsnString(dsn, FlightSqlConnection::UID));
   Set(FlightSqlConnection::PWD, ReadDsnString(dsn, FlightSqlConnection::PWD));
   Set(FlightSqlConnection::TRUSTED_CERTS,

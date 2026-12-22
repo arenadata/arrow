@@ -236,7 +236,7 @@ int DsnConfigurationWindow::CreateAuthSettingsGroup(int pos_x, int pos_y, int si
   const bool kerberos = boost::algorithm::iequals(
       boost::algorithm::trim_copy(config_.Get(FlightSqlConnection::AUTH_TYPE)),
       "kerberos");
-  auth_type_combo_box_->SetSelection(kerberos         ? AUTH_KERBEROS
+  auth_type_combo_box_->SetSelection(kerberos        ? AUTH_KERBEROS
                                      : token.empty() ? AUTH_BASIC
                                                      : AUTH_TOKEN);
   CheckAuthType();
