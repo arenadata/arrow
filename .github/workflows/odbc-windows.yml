@@ -80,12 +80,6 @@ jobs:
         env:
           ARROW_TEST_DATA: ${{ github.workspace }}/testing/data
         run: ctest --test-dir build/cpp -R odbc --no-tests=error --verbose --timeout 300
-      - name: Upload ODBC DLL
-        uses: actions/upload-artifact@v7
-        with:
-          name: flight-sql-odbc-dll
-          path: build/cpp/release/arrow_flight_sql_odbc.dll
-          if-no-files-found: error
       - name: Install WiX Toolset
         shell: pwsh
         run: |
@@ -96,9 +90,46 @@ jobs:
       - name: Build ODBC MSI
         working-directory: build/cpp
         run: cpack
+      - name: Install ODBC MSI
+        working-directory: build/cpp
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem -File -Filter 'Apache-Arrow-Flight-SQL-ODBC-*-win64.msi')
+          if ($msi.Count -ne 1) { throw "Expected one ODBC MSI, found $($msi.Count)" }
+          $argsList = "/i `"$($msi[0].FullName)`" /quiet /norestart /L*v odbc-install.log"
+          $setup = Start-Process msiexec.exe -ArgumentList $argsList -Wait -PassThru
+          if ($setup.ExitCode -notin 0, 3010) {
+            Get-Content odbc-install.log -Tail 100 -ErrorAction SilentlyContinue
+            throw "ODBC MSI installation failed with exit code $($setup.ExitCode)"
+          }
+      - name: Verify installed ODBC driver registration
+        shell: pwsh
+        run: |
+          # The test setup registers the build DLL. The MSI must replace both paths.
+          $dll = @(Get-Item "$env:ProgramFiles\Apache-Arrow-Flight-SQL-ODBC*\bin\arrow_flight_sql_odbc.dll")
+          if ($dll.Count -ne 1) { throw "Expected one installed ODBC DLL, found $($dll.Count)" }
+          $key = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\Apache Arrow Flight SQL ODBC Driver'
+          $props = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+          $expected = @{
+            Driver = $dll[0].FullName
+            Setup = $dll[0].FullName
+            DriverODBCVer = '03.00'
+            UsageCount = 1
+          }
+          foreach ($name in $expected.Keys) {
+            if ($props.$name -ne $expected[$name]) {
+              throw "Expected $name = '$($expected[$name])', got '$($props.$name)'"
+            }
+          }
+      - name: Upload ODBC DLL
+        uses: actions/upload-artifact@v7
+        with:
+          name: flight-sql-odbc-dll
+          path: build/cpp/release/arrow_flight_sql_odbc.dll
+          if-no-files-found: error
       - name: Upload ODBC MSI
         uses: actions/upload-artifact@v7
         with:
-          name: flight-sql-odbc-msi-installer
+          archive: false
           path: build/cpp/Apache-Arrow-Flight-SQL-ODBC-*-win64.msi
           if-no-files-found: error

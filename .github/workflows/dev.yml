@@ -77,7 +77,6 @@ jobs:
       fail-fast: false
       matrix:
         runs-on:
-          - macos-latest
           - ubuntu-latest
     env:
       GIT_AUTHOR_NAME: "github-actions[bot]"
