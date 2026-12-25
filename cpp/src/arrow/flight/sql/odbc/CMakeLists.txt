@@ -244,6 +244,7 @@ if(ARROW_FLIGHT_SQL_ODBC_INSTALLER)
     # CPack is compatible with WiX V.5 and V.6
     set(CPACK_GENERATOR "WIX")
     set(CPACK_WIX_VERSION 4)
+    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${ARROW_VERSION}-arenadata-win64")
 
     # Upgrade GUID is required to be unchanged for ODBC installer to upgrade
     set(CPACK_WIX_UPGRADE_GUID "DBF27A18-F8BF-423F-9E3A-957414D52C4B")
