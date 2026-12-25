@@ -20,6 +20,8 @@
 #include <sddl.h>
 #include <shlobj.h>
 
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 
@@ -124,6 +126,48 @@ TEST(MitKerberosTest, RejectsInvalidPaths) {
     EXPECT_FALSE(IsTrustedLibraryPath(path, &reason));
     EXPECT_FALSE(reason.empty());
   }
+}
+
+TEST(MitKerberosTest, ChecksDependenciesBeforeLoading) {
+  namespace fs = std::filesystem;
+  const auto dir = fs::temp_directory_path() /
+                   (L"ArrowKfwTest-" + std::to_wstring(GetCurrentProcessId()));
+  ASSERT_TRUE(fs::create_directory(dir));
+  struct Cleanup {
+    fs::path path;
+    ~Cleanup() {
+      std::error_code ec;
+      fs::remove_all(path, ec);
+    }
+  } cleanup{dir};
+
+  const auto gssapi = (dir / fs::path(kDll).filename()).wstring();
+#ifdef _WIN64
+  const auto krb5 = dir / L"krb5_64.dll";
+#else
+  const auto krb5 = dir / L"krb5_32.dll";
+#endif
+  ASSERT_EQ(krb5.wstring(), GetKrb5DllPath(gssapi));
+  const auto check = [](const std::wstring& path, std::string* error) {
+    if (!fs::is_regular_file(path)) {
+      *error = "missing";
+      return false;
+    }
+    if (fs::path(path).filename() == L"other.DLL") {
+      *error = "unsafe permissions";
+      return false;
+    }
+    return true;
+  };
+  std::string error;
+  ASSERT_TRUE(std::ofstream(fs::path(gssapi)).good());
+  EXPECT_FALSE(CheckMitLibraries(gssapi, &error, check));
+  EXPECT_EQ("missing", error);
+  ASSERT_TRUE(std::ofstream(krb5).good());
+  EXPECT_TRUE(CheckMitLibraries(gssapi, &error, check));
+  ASSERT_TRUE(std::ofstream(dir / L"other.DLL").good());
+  EXPECT_FALSE(CheckMitLibraries(gssapi, &error, check));
+  EXPECT_NE(std::string::npos, error.find("unsafe permissions"));
 }
 
 TEST(MitKerberosTest, DirectoryPermissions) {

@@ -47,7 +47,8 @@ bool IsTrustedPrincipal(PSID sid) {
   return found && EqualSid(sid, installer);
 }
 
-bool IsProtected(const std::wstring& path, DWORD writes, std::string* error) {
+bool IsProtected(const std::wstring& path, DWORD writes, std::string* error,
+                 bool directory = true) {
   DWORD attrs = GetFileAttributesW(path.c_str());
   if (attrs == INVALID_FILE_ATTRIBUTES) {
     *error = "cannot read file attributes (Windows error " +
@@ -56,6 +57,10 @@ bool IsProtected(const std::wstring& path, DWORD writes, std::string* error) {
   }
   if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
     *error = "reparse point in installation path";
+    return false;
+  }
+  if (((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory) {
+    *error = directory ? "expected a directory" : "expected a DLL file";
     return false;
   }
   PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -173,7 +178,9 @@ bool IsTrustedLibraryPath(const std::wstring& path, std::string* error) {
       *error = "invalid path component";
       return false;
     }
-    if (end == std::wstring::npos) return IsProtected(path, modify, error);
+    if (end == std::wstring::npos) {
+      return IsProtected(path, modify, error, /*directory=*/false);
+    }
     if (!IsProtected(path.substr(0, end),
                      (end == last ? modify : replace) | FILE_DELETE_CHILD, error)) {
       *error += end == last ? " on bin directory" : " on parent directory";
@@ -182,6 +189,48 @@ bool IsTrustedLibraryPath(const std::wstring& path, std::string* error) {
     start = end + 1;
   }
   return false;
+}
+
+std::wstring GetKrb5DllPath(const std::wstring& gssapi) {
+#ifdef _WIN64
+  constexpr auto name = L"krb5_64.dll";
+#else
+  constexpr auto name = L"krb5_32.dll";
+#endif
+  const auto separator = gssapi.rfind(L'\\');
+  if (separator == std::wstring::npos) return {};
+  return gssapi.substr(0, separator + 1) + name;
+}
+
+bool CheckMitLibraries(const std::wstring& gssapi, std::string* error,
+                       bool (*check)(const std::wstring&, std::string*)) {
+  if (!check(gssapi, error)) return false;
+  const auto krb5 = GetKrb5DllPath(gssapi);
+  if (!check(krb5, error)) return false;
+
+  // LoadLibraryExW can execute dependency initializers before it returns.
+  // Cover version-specific dependencies without maintaining a list of imports.
+  const auto bin = gssapi.substr(0, gssapi.rfind(L'\\') + 1);
+  WIN32_FIND_DATAW entry;
+  HANDLE search = FindFirstFileW((bin + L"*.dll").c_str(), &entry);
+  if (search == INVALID_HANDLE_VALUE) {
+    const auto code = GetLastError();
+    *error = "cannot list MIT DLLs (Windows error " + std::to_string(code) + ")";
+    return false;
+  }
+  std::unique_ptr<void, decltype(&FindClose)> guard(search, FindClose);
+  do {
+    const auto path = bin + entry.cFileName;
+    if (path == gssapi || path == krb5) continue;
+    if (!check(path, error)) return false;
+  } while (FindNextFileW(search, &entry));
+  const auto code = GetLastError();
+  if (code != ERROR_NO_MORE_FILES) {
+    *error =
+        "cannot finish listing MIT DLLs (Windows error " + std::to_string(code) + ")";
+    return false;
+  }
+  return true;
 }
 
 }  // namespace arrow::flight::sql::odbc::win

@@ -31,10 +31,17 @@ std::optional<std::wstring> GetMitKerberosInstallDir(HKEY machine);
 /// Empty only when neither a registration nor a default DLL exists.
 std::wstring GetMitKerberosDllPath(HKEY machine);
 
+/// Path to the required krb5 dependency beside the GSSAPI DLL.
+std::wstring GetKrb5DllPath(const std::wstring& gssapi);
+
 /// Validate an object's owner and grants for the specified write permissions.
 bool HasTrustedPermissions(PSID owner, PACL acl, DWORD writes);
 
 /// Require a local, protected DLL and directory chain before calling LoadLibraryExW.
 bool IsTrustedLibraryPath(const std::wstring& path, std::string* error);
+
+/// Check the required krb5 library and all DLLs in the loader's local search directory.
+bool CheckMitLibraries(const std::wstring& gssapi, std::string* error,
+                       bool (*check)(const std::wstring&, std::string*));
 
 }  // namespace arrow::flight::sql::odbc::win

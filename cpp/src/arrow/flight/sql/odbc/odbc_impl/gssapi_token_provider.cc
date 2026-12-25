@@ -290,11 +290,13 @@ std::vector<std::string> DefaultLibraryPaths() {
 #ifdef _WIN32
 void* OpenLibrary(const std::string& path, std::string* error) {
   const auto wpath = util::UTF8ToWideString(path).ValueOr(L"");
-  std::string reason;
-  if (!win::IsTrustedLibraryPath(wpath, &reason)) {
-    *error = "Cannot use MIT Kerberos DLL " + path + ": " + reason;
-    return nullptr;
-  }
+  const auto check = [](const std::wstring& dll, std::string* reason) {
+    if (win::IsTrustedLibraryPath(dll, reason)) return true;
+    *reason = "Cannot use MIT Kerberos DLL " +
+              util::WideStringToUTF8(dll).ValueOr("<invalid path>") + ": " + *reason;
+    return false;
+  };
+  if (!win::CheckMitLibraries(wpath, error, check)) return nullptr;
   // Resolve MIT dependencies only beside the trusted DLL or in System32.
   HMODULE module =
       LoadLibraryExW(wpath.c_str(), nullptr,
@@ -349,16 +351,11 @@ std::shared_ptr<GssapiLibrary> LoadLibraryAt(const std::string& path,
 #ifdef _WIN32
   // MIT Kerberos for Windows: krb5_64.dll is loaded as a dependency of gssapi64.dll.
   // Require the explicit cache API to avoid interactive login prompts.
-#  ifdef _WIN64
-  constexpr auto krb5_dll = "krb5_64.dll";
-#  else
-  constexpr auto krb5_dll = "krb5_32.dll";
-#  endif
-  const auto dependency = path.substr(0, path.rfind('\\') + 1) + krb5_dll;
-  auto full_path = util::UTF8ToWideString(dependency).ValueOr(L"");
+  const auto full_path = win::GetKrb5DllPath(util::UTF8ToWideString(path).ValueOr(L""));
   HMODULE krb5 = full_path.empty() ? nullptr : GetModuleHandleW(full_path.c_str());
   if (!krb5) {
-    *error = "MIT Kerberos dependency not loaded from " + dependency;
+    *error = "MIT Kerberos dependency not loaded from " +
+             util::WideStringToUTF8(full_path).ValueOr("");
     return nullptr;
   }
   resolve(lib, &gss->import_cred, "gss_krb5_import_cred");
