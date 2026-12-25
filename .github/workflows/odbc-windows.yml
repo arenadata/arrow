@@ -124,11 +124,14 @@ jobs:
               throw "Expected $name = '$($expected[$name])', got '$($props.$name)'"
             }
           }
+      - name: Package ODBC DLL
+        working-directory: build/cpp/release
+        run: cmake -E tar cf "../${{ steps.install_msi.outputs.basename }}.zip" --format=zip arrow_flight_sql_odbc.dll
       - name: Upload ODBC DLL
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.install_msi.outputs.basename }}
-          path: build/cpp/release/arrow_flight_sql_odbc.dll
+          archive: false
+          path: build/cpp/${{ steps.install_msi.outputs.basename }}.zip
           if-no-files-found: error
       - name: Upload ODBC MSI
         uses: actions/upload-artifact@v7
@@ -149,6 +152,9 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           merge-multiple: true
+          skip-decompress: true
+      - name: Extract ODBC DLL
+        run: unzip Apache-Arrow-Flight-SQL-ODBC-*-win64.zip arrow_flight_sql_odbc.dll
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
