@@ -168,7 +168,6 @@ void FlightSqlConnection::Connect(const ConnPropertyMap& properties,
     Location location = BuildLocation(properties, missing_attr, flight_ssl_configs);
     client_options_ =
         BuildFlightClientOptions(properties, missing_attr, flight_ssl_configs);
-    bearer_factory_.reset();
     if (FlightSqlAuthMethod::IsKerberos(properties)) {
       bearer_factory_ = std::make_shared<BearerTokenMiddlewareFactory>();
       client_options_.middleware.push_back(bearer_factory_);
@@ -193,9 +192,7 @@ void FlightSqlConnection::Connect(const ConnPropertyMap& properties,
     info_.SetProperty(SQL_USER_NAME, auth_method->GetUser());
     attribute_[CONNECTION_DEAD] = static_cast<uint32_t>(SQL_FALSE);
   } catch (...) {
-    attribute_[CONNECTION_DEAD] = static_cast<uint32_t>(SQL_TRUE);
-    sql_client_.reset();
-
+    ResetSession();
     throw;
   }
 }
@@ -371,7 +368,15 @@ void FlightSqlConnection::Close() {
     throw DriverException("Connection already closed.");
   }
 
+  ResetSession();
+}
+
+void FlightSqlConnection::ResetSession() {
+  // A reused ODBC handle must never send a previous session's bearer or headers.
   sql_client_.reset();
+  call_options_ = FlightCallOptions{};
+  client_options_ = FlightClientOptions{};
+  bearer_factory_.reset();
   closed_ = true;
   attribute_[CONNECTION_DEAD] = static_cast<uint32_t>(SQL_TRUE);
 }

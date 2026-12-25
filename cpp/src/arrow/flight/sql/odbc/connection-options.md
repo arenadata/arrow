@@ -59,7 +59,7 @@ useWideChar   = true
 | `krbServiceName` | Kerberos: service part of the server principal. | `HTTP` |
 | `krbHostFQDN` | Kerberos: host part of the server principal; set it when `host` is an IP address or an alias. | value of `host` |
 | `krbProvider` | Kerberos implementation: `auto`, `mit` (or `gssapi`), `sspi` (Windows only). | `auto` |
-| `krbGssapiLibrary` | Kerberos: path of the GSSAPI library to load instead of the default one. | `NONE` |
+| `krbGssapiLibrary` | Linux and macOS only. Select a supported system GSSAPI library or omit for automatic selection. | `NONE` |
 | `useEncryption` | Setting to determine if an SSL-encrypted connection should be used. | `true` |
 | `disableCertificateVerification` | Setting to determine if the driver should verify the host certificate against the trust store. | `false` |
 | `trustedCerts` | The full path of the .pem file containing certificates for the purpose of verifying the server. | `NONE` |
@@ -70,13 +70,16 @@ useWideChar   = true
 
 ## Kerberos Authentication
 
-With `authType=kerberos` the driver logs in with a Kerberos ticket instead of a user name and password. It sends an `authorization: Negotiate <token>` header (SPNEGO, as HTTP clients do) with a Flight `Handshake` for the service principal `<krbServiceName>/<krbHostFQDN>` (by default `HTTP/<host>`), and uses the bearer token the server returns in the `authorization` header for the later calls. The server must accept the token in one round, without mutual authentication. `user`, `password`, `uid`, `pwd` and `token` must not be set.
+With `authType=kerberos` the driver logs in with a Kerberos ticket instead of a user name and password. It sends an `authorization: Negotiate <token>` header (SPNEGO, as HTTP clients do) with a Flight `Handshake` for the service principal `<krbServiceName>/<krbHostFQDN>` (by default `HTTP/<host>`), and uses the bearer token the server returns in the `authorization` header for the later calls. The server must accept the token in one round, without mutual authentication. `user`, `password`, `user id`, `uid`, `pwd`, `token` and the custom header `Authorization` must not be set.
 
 The ticket comes from:
 
-- `mit` / `gssapi`: GSSAPI, loaded at run time, with the ticket cache of `kinit`. On Windows this is MIT Kerberos for Windows (`gssapi64.dll` from `%ProgramFiles%\MIT\Kerberos\bin`, else from `PATH`); on Linux `libgssapi_krb5.so.2` (MIT) or `libgssapi.so.3` (Heimdal); on macOS the system GSS framework. `krbGssapiLibrary` selects another library.
+- `mit` / `gssapi` uses the ticket cache of `kinit`.
+  - On Windows, the driver reads `InstallDir` from `HKLM\SOFTWARE\MIT\Kerberos` and loads `bin\gssapi64.dll` from that installation. If the registry entry is missing, it uses `%ProgramFiles%\MIT\Kerberos`. It does not search the working directory or `PATH`.
+  - Install MIT Kerberos on a local fixed drive in a directory protected against modification by ordinary users. The driver rejects network paths, reparse points and unsafe permissions. Remove `krbGssapiLibrary` from Windows Kerberos DSNs and connection strings.
+  - On Linux the supported names are `libgssapi_krb5.so.2`, `libgssapi_krb5.so` and `libgssapi.so.3`. On macOS they are `/System/Library/Frameworks/GSS.framework/GSS` and `libgssapi_krb5.dylib`. Other library paths are rejected.
 - `sspi` (Windows): the Kerberos tickets of the Windows logon session, e.g. a domain logon. Only the Kerberos package is used, never NTLM.
-- `auto`: GSSAPI when its ticket cache has a valid ticket; else (or if that login fails), on Windows, SSPI. The driver never opens the MIT Kerberos for Windows "Get Ticket" dialog: without a ticket it reports an error (run `kinit`) or uses SSPI.
+- `auto` on Windows uses MIT Kerberos when it has a valid ticket. It falls back to SSPI only when MIT Kerberos is absent or its ticket cache is missing, empty or expired. A broken installation, an untrusted DLL, a cache access error or a failed service ticket request stops the login. To require the identity from `kinit`, select `krbProvider=mit`. On Linux and macOS, `auto` uses GSSAPI.
 
 The user reported by `SQL_USER_NAME` is the client principal.
 
@@ -95,4 +98,4 @@ authType      = kerberos
 krbProvider   = mit
 ```
 
-In the Windows DSN dialog, choose the authentication type "Kerberos Authentication" (it sets `authType=kerberos`; user, password and token are then not used); `krbServiceName`, `krbHostFQDN`, `krbProvider` and `krbGssapiLibrary` are set as advanced properties.
+In the Windows DSN dialog, choose the authentication type "Kerberos Authentication" (it sets `authType=kerberos`; user, password and token are then not used); `krbServiceName`, `krbHostFQDN` and `krbProvider` are set as advanced properties.

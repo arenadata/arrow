@@ -30,11 +30,16 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#  include "arrow/flight/sql/odbc/odbc_impl/win_kerberos.h"
+#  include "arrow/result.h"
+#  include "arrow/util/utf8.h"
+#else
 #  include <dlfcn.h>
 #endif
 
@@ -147,12 +152,6 @@ struct GssapiLibrary {
   Krb5FreePrincipalFn krb5_free_principal = nullptr;
   Krb5CcCloseFn krb5_cc_close = nullptr;
 
-  bool HasKrb5() const {
-    return import_cred && krb5_init_context && krb5_free_context &&
-           krb5_cc_default_name && krb5_cc_resolve && krb5_cc_get_principal &&
-           krb5_free_principal && krb5_cc_close;
-  }
-
   /// The text of a GSSAPI status: the GSS message, then the mechanism's.
   std::string StatusText(OM_uint32 major, OM_uint32 minor) const {
     std::string text;
@@ -176,14 +175,12 @@ struct GssapiLibrary {
     return text.empty() ? "GSSAPI error " + std::to_string(major) : text;
   }
 
-  /// The principal of initiator credentials, or "" if there is none.
-  /// \param lifetime set to the remaining lifetime in seconds (0 if none).
-  std::string CredPrincipal(GssCred cred, OM_uint32* lifetime) const {
+  /// The principal of initiator credentials, or "" if it cannot be displayed.
+  std::string CredPrincipal(GssCred cred) const {
     OM_uint32 minor = 0;
     GssName name = nullptr;
-    OM_uint32 life = 0;
     std::string principal;
-    if (!GssError(inquire_cred(&minor, cred, &name, &life, nullptr, nullptr)) &&
+    if (!GssError(inquire_cred(&minor, cred, &name, nullptr, nullptr, nullptr)) &&
         name != nullptr) {
       GssBufferDesc buf{0, nullptr};
       if (!GssError(display_name(&minor, name, &buf, nullptr))) {
@@ -192,7 +189,6 @@ struct GssapiLibrary {
       }
     }
     if (name != nullptr) release_name(&minor, &name);
-    if (lifetime != nullptr) *lifetime = principal.empty() ? 0 : life;
     return principal;
   }
 };
@@ -206,33 +202,58 @@ struct GssapiLibrary {
 /// open windows (it may run without a desktop). Elsewhere: the default credentials.
 class InitiatorCred {
  public:
-  explicit InitiatorCred(const GssapiLibrary& gss) : gss_(gss) {
-    if (!gss.HasKrb5()) return;
-    if (gss.krb5_init_context(&ctx_) != 0) {
+  explicit InitiatorCred(const GssapiLibrary& gss) : gss_(gss) {}
+
+#ifdef _WIN32
+  // Only an absent or expired ticket permits auto to try another identity.
+  // Acquire after construction so all handles are released on error.
+  bool AcquireMitTicket() {
+    // MIT krb5_err.et, gssapi_err_krb5.et and RFC 2744. The driver has no
+    // build-time dependency on the MIT SDK.
+    constexpr int32_t kCacheNotFound = -1765328243;  // KRB5_CC_NOTFOUND
+    constexpr int32_t kNoCacheFile = -1765328189;    // KRB5_FCC_NOFILE
+    constexpr OM_uint32 kEmptyCache = 39756044;      // KG_EMPTY_CCACHE
+    constexpr OM_uint32 kExpired = 11u << 16;        // GSS_S_CREDENTIALS_EXPIRED
+
+    if (gss_.krb5_init_context(&ctx_) != 0) {
       ctx_ = nullptr;
-      error_ = "cannot initialize the Kerberos library";
-      return;
+      throw AuthenticationException("Cannot initialize MIT Kerberos");
     }
-    const char* name = gss.krb5_cc_default_name(ctx_);
-    ccache_name_ = name != nullptr ? name : "";
-    if (name == nullptr || gss.krb5_cc_resolve(ctx_, name, &ccache_) != 0) {
-      ccache_ = nullptr;
-      error_ = "cannot open the credential cache " + ccache_name_;
-      return;
+    const char* name = gss_.krb5_cc_default_name(ctx_);
+    if (name == nullptr) {
+      throw AuthenticationException("Cannot determine the default Kerberos cache");
     }
+    int32_t code = gss_.krb5_cc_resolve(ctx_, name, &ccache_);
+    if (code != 0) ccache_ = nullptr;
     void* principal = nullptr;
-    if (gss.krb5_cc_get_principal(ctx_, ccache_, &principal) != 0) {
-      error_ = "no ticket in " + ccache_name_ + " (run kinit)";
-      return;
+    if (code == 0) code = gss_.krb5_cc_get_principal(ctx_, ccache_, &principal);
+    if (code == kCacheNotFound || code == kNoCacheFile) return false;
+    if (code != 0) {
+      throw AuthenticationException("Cannot read Kerberos cache " + std::string(name) +
+                                    " (krb5 error " + std::to_string(code) + ")");
     }
-    gss.krb5_free_principal(ctx_, principal);
+    gss_.krb5_free_principal(ctx_, principal);
+
     OM_uint32 minor = 0;
-    OM_uint32 major = gss.import_cred(&minor, ccache_, nullptr, nullptr, &cred_);
+    OM_uint32 major = gss_.import_cred(&minor, ccache_, nullptr, nullptr, &cred_);
     if (GssError(major)) {
       cred_ = nullptr;
-      error_ = "cannot use " + ccache_name_ + ": " + gss.StatusText(major, minor);
+      if (major == kExpired || minor == kEmptyCache) return false;
+      throw AuthenticationException("Cannot import Kerberos credentials: " +
+                                    gss_.StatusText(major, minor));
     }
+    if (!cred_)
+      throw AuthenticationException("MIT Kerberos returned no credential handle");
+    OM_uint32 lifetime = 0;
+    major = gss_.inquire_cred(&minor, cred_, nullptr, &lifetime, nullptr, nullptr);
+    if (major == kExpired) return false;
+    if (GssError(major)) {
+      throw AuthenticationException("Cannot check Kerberos ticket lifetime: " +
+                                    gss_.StatusText(major, minor));
+    }
+    return lifetime > 0;
   }
+#endif
 
   ~InitiatorCred() {
     OM_uint32 minor = 0;
@@ -244,8 +265,6 @@ class InitiatorCred {
   InitiatorCred(const InitiatorCred&) = delete;
   InitiatorCred& operator=(const InitiatorCred&) = delete;
 
-  bool ok() const { return error_.empty(); }
-  const std::string& error() const { return error_; }
   /// GSS_C_NO_CREDENTIAL (the default ones) unless imported from the cache.
   GssCred handle() const { return cred_; }
 
@@ -254,33 +273,13 @@ class InitiatorCred {
   void* ctx_ = nullptr;
   void* ccache_ = nullptr;
   GssCred cred_ = nullptr;
-  std::string ccache_name_;
-  std::string error_;
 };
 
 std::vector<std::string> DefaultLibraryPaths() {
 #ifdef _WIN32
-#  ifdef _WIN64
-  const char* dll = "gssapi64.dll";
-#  else
-  const char* dll = "gssapi32.dll";
-#  endif
-  std::vector<std::string> paths;
-  // The MIT Kerberos for Windows installer puts the DLLs into
-  // %ProgramFiles%\MIT\Kerberos\bin (for the process's bitness) and adds that
-  // directory to PATH.
-  wchar_t pf[MAX_PATH];
-  DWORD n = GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH);
-  if (n > 0 && n < MAX_PATH) {
-    int len = WideCharToMultiByte(CP_UTF8, 0, pf, static_cast<int>(n), nullptr, 0,
-                                  nullptr, nullptr);
-    std::string dir(len, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, pf, static_cast<int>(n), dir.data(), len, nullptr,
-                        nullptr);
-    paths.push_back(dir + "\\MIT\\Kerberos\\bin\\" + dll);
-  }
-  paths.push_back(dll);
-  return paths;
+  const auto path = win::GetMitKerberosDllPath(HKEY_LOCAL_MACHINE);
+  if (path.empty()) return {};
+  return {util::WideStringToUTF8(path).ValueOr("")};
 #elif defined(__APPLE__)
   return {"/System/Library/Frameworks/GSS.framework/GSS", "libgssapi_krb5.dylib"};
 #else
@@ -289,32 +288,29 @@ std::vector<std::string> DefaultLibraryPaths() {
 }
 
 #ifdef _WIN32
-std::wstring Widen(const std::string& s) {
-  if (s.empty()) return std::wstring();
-  int n =
-      MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-  std::wstring w(n, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
-  return w;
-}
-
-void* OpenLibrary(const std::string& path) {
-  std::wstring wpath = Widen(path);
-  // With a full path, load the library's dependencies (krb5_64.dll, ...) from its
-  // own directory.
-  bool full_path =
-      path.find('\\') != std::string::npos || path.find('/') != std::string::npos;
-  HMODULE h = full_path
-                  ? LoadLibraryExW(wpath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)
-                  : LoadLibraryW(wpath.c_str());
-  return reinterpret_cast<void*>(h);
+void* OpenLibrary(const std::string& path, std::string* error) {
+  const auto wpath = util::UTF8ToWideString(path).ValueOr(L"");
+  std::string reason;
+  if (!win::IsTrustedLibraryPath(wpath, &reason)) {
+    *error = "Cannot use MIT Kerberos DLL " + path + ": " + reason;
+    return nullptr;
+  }
+  // Resolve MIT dependencies only beside the trusted DLL or in System32.
+  HMODULE module =
+      LoadLibraryExW(wpath.c_str(), nullptr,
+                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!module) {
+    const auto code = GetLastError();
+    *error = "Cannot load " + path + " (Windows error " + std::to_string(code) + ")";
+  }
+  return module;
 }
 
 void* Symbol(void* lib, const char* name) {
   return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(lib), name));
 }
 #else
-void* OpenLibrary(const std::string& path) {
+void* OpenLibrary(const std::string& path, std::string* /*error*/) {
   return dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
 }
 
@@ -325,69 +321,72 @@ void* Symbol(void* lib, const char* name) { return dlsym(lib, name); }
 /// it cannot be loaded or lacks a function.
 std::shared_ptr<GssapiLibrary> LoadLibraryAt(const std::string& path,
                                              std::string* error) {
-  void* lib = OpenLibrary(path);
+  void* lib = OpenLibrary(path, error);
   if (lib == nullptr) {
-    *error = "cannot load " + path;
+    if (error->empty()) *error = "cannot load " + path;
     return nullptr;
   }
   auto gss = std::make_shared<GssapiLibrary>();
   gss->path = path;
   bool ok = true;
-  auto resolve = [&](auto* fn, const char* name) {
-    *fn = reinterpret_cast<std::remove_pointer_t<decltype(fn)>>(Symbol(lib, name));
+  auto resolve = [&](void* module, auto* fn, const char* name) {
+    *fn = reinterpret_cast<std::remove_pointer_t<decltype(fn)>>(Symbol(module, name));
     if (*fn == nullptr && ok) {
       ok = false;
-      *error = path + " has no function " + name;
+      *error =
+          "Missing Kerberos function " + std::string(name) + " while loading " + path;
     }
   };
-  resolve(&gss->import_name, "gss_import_name");
-  resolve(&gss->init_sec_context, "gss_init_sec_context");
-  resolve(&gss->inquire_cred, "gss_inquire_cred");
-  resolve(&gss->display_name, "gss_display_name");
-  resolve(&gss->display_status, "gss_display_status");
-  resolve(&gss->release_buffer, "gss_release_buffer");
-  resolve(&gss->release_name, "gss_release_name");
-  resolve(&gss->delete_sec_context, "gss_delete_sec_context");
-  resolve(&gss->release_cred, "gss_release_cred");
+  resolve(lib, &gss->import_name, "gss_import_name");
+  resolve(lib, &gss->init_sec_context, "gss_init_sec_context");
+  resolve(lib, &gss->inquire_cred, "gss_inquire_cred");
+  resolve(lib, &gss->display_name, "gss_display_name");
+  resolve(lib, &gss->display_status, "gss_display_status");
+  resolve(lib, &gss->release_buffer, "gss_release_buffer");
+  resolve(lib, &gss->release_name, "gss_release_name");
+  resolve(lib, &gss->delete_sec_context, "gss_delete_sec_context");
+  resolve(lib, &gss->release_cred, "gss_release_cred");
 #ifdef _WIN32
   // MIT Kerberos for Windows: krb5_64.dll is loaded as a dependency of gssapi64.dll.
-  // Optional: without it the default GSSAPI credentials are used.
+  // Require the explicit cache API to avoid interactive login prompts.
 #  ifdef _WIN64
-  HMODULE krb5 = GetModuleHandleW(L"krb5_64.dll");
+  constexpr auto krb5_dll = "krb5_64.dll";
 #  else
-  HMODULE krb5 = GetModuleHandleW(L"krb5_32.dll");
+  constexpr auto krb5_dll = "krb5_32.dll";
 #  endif
-  if (ok && krb5 != nullptr) {
-    auto optional = [&](auto* fn, void* from, const char* name) {
-      *fn = reinterpret_cast<std::remove_pointer_t<decltype(fn)>>(Symbol(from, name));
-    };
-    optional(&gss->import_cred, lib, "gss_krb5_import_cred");
-    optional(&gss->krb5_init_context, krb5, "krb5_init_context");
-    optional(&gss->krb5_free_context, krb5, "krb5_free_context");
-    optional(&gss->krb5_cc_default_name, krb5, "krb5_cc_default_name");
-    optional(&gss->krb5_cc_resolve, krb5, "krb5_cc_resolve");
-    optional(&gss->krb5_cc_get_principal, krb5, "krb5_cc_get_principal");
-    optional(&gss->krb5_free_principal, krb5, "krb5_free_principal");
-    optional(&gss->krb5_cc_close, krb5, "krb5_cc_close");
+  const auto dependency = path.substr(0, path.rfind('\\') + 1) + krb5_dll;
+  auto full_path = util::UTF8ToWideString(dependency).ValueOr(L"");
+  HMODULE krb5 = full_path.empty() ? nullptr : GetModuleHandleW(full_path.c_str());
+  if (!krb5) {
+    *error = "MIT Kerberos dependency not loaded from " + dependency;
+    return nullptr;
   }
+  resolve(lib, &gss->import_cred, "gss_krb5_import_cred");
+  resolve(krb5, &gss->krb5_init_context, "krb5_init_context");
+  resolve(krb5, &gss->krb5_free_context, "krb5_free_context");
+  resolve(krb5, &gss->krb5_cc_default_name, "krb5_cc_default_name");
+  resolve(krb5, &gss->krb5_cc_resolve, "krb5_cc_resolve");
+  resolve(krb5, &gss->krb5_cc_get_principal, "krb5_cc_get_principal");
+  resolve(krb5, &gss->krb5_free_principal, "krb5_free_principal");
+  resolve(krb5, &gss->krb5_cc_close, "krb5_cc_close");
 #endif
   return ok ? gss : nullptr;
 }
 
 /// The library for a configured path ("" for the default ones), loaded once per
 /// process.
-std::shared_ptr<GssapiLibrary> GetLibrary(const std::string& configured,
-                                          std::string* error) {
+/// Only an absent installation returns nullptr. A failed load is an error.
+std::shared_ptr<GssapiLibrary> GetLibrary(const std::string& configured) {
   static std::mutex mutex;
   static std::map<std::string, std::shared_ptr<GssapiLibrary>> loaded;
   std::lock_guard<std::mutex> lock(mutex);
   auto it = loaded.find(configured);
   if (it != loaded.end()) return it->second;
 
-  std::vector<std::string> paths =
-      configured.empty() ? DefaultLibraryPaths() : std::vector<std::string>{configured};
+  // Only pass driver-defined library paths to the platform loader.
   std::string errors;
-  for (const auto& path : paths) {
+  for (const auto& path : DefaultLibraryPaths()) {
+    if (!configured.empty() && configured != path) continue;
     std::string err;
     auto gss = LoadLibraryAt(path, &err);
     if (gss != nullptr) {
@@ -397,7 +396,10 @@ std::shared_ptr<GssapiLibrary> GetLibrary(const std::string& configured,
     if (!errors.empty()) errors += "; ";
     errors += err;
   }
-  *error = errors;
+  if (errors.empty() && !configured.empty()) {
+    throw DriverException("krbGssapiLibrary must match a supported system library");
+  }
+  if (!errors.empty()) throw AuthenticationException("Kerberos (GSSAPI): " + errors);
   return nullptr;
 }
 
@@ -407,22 +409,22 @@ class GssapiTokenProvider : public SpnegoTokenProvider {
       : gssapi_lib_(std::move(gssapi_lib)) {}
 
   SpnegoToken Create(const std::string& service, const std::string& host) override {
-    std::string error;
-    std::shared_ptr<GssapiLibrary> gss = GetLibrary(gssapi_lib_, &error);
-    if (gss == nullptr) {
+    auto token = TryCreate(service, host);
+    if (!token) {
       throw AuthenticationException(
-          "Kerberos (GSSAPI): " + error +
-#ifdef _WIN32
-          ". Install MIT Kerberos for Windows, or set krbProvider=sspi" +
-#endif
-          "");
+          "MIT Kerberos is not installed or has no valid ticket (run kinit)");
     }
+    return std::move(*token);
+  }
 
+  std::optional<SpnegoToken> TryCreate(const std::string& service,
+                                       const std::string& host) {
+    auto gss = GetLibrary(gssapi_lib_);
+    if (!gss) return std::nullopt;
     InitiatorCred cred(*gss);
-    if (!cred.ok()) {
-      throw AuthenticationException("Kerberos (GSSAPI, " + gss->path +
-                                    "): " + cred.error());
-    }
+#ifdef _WIN32
+    if (!cred.AcquireMitTicket()) return std::nullopt;
+#endif
 
     const std::string target = service + "@" + host;
     OM_uint32 minor = 0;
@@ -460,7 +462,7 @@ class GssapiTokenProvider : public SpnegoTokenProvider {
       throw AuthenticationException("Kerberos (GSSAPI): empty token for " + service +
                                     "/" + host);
     }
-    return SpnegoToken{token, gss->CredPrincipal(cred.handle(), nullptr), "gssapi"};
+    return SpnegoToken{token, gss->CredPrincipal(cred.handle()), "gssapi"};
   }
 
  private:
@@ -474,18 +476,11 @@ std::unique_ptr<SpnegoTokenProvider> MakeGssapiTokenProvider(
   return std::make_unique<GssapiTokenProvider>(gssapi_lib);
 }
 
-bool GssapiHasCredentials(const std::string& gssapi_lib) {
-  try {
-    std::string error;
-    std::shared_ptr<GssapiLibrary> gss = GetLibrary(gssapi_lib, &error);
-    if (gss == nullptr) return false;
-    InitiatorCred cred(*gss);
-    if (!cred.ok()) return false;
-    OM_uint32 lifetime = 0;
-    return !gss->CredPrincipal(cred.handle(), &lifetime).empty() && lifetime > 0;
-  } catch (...) {
-    return false;
-  }
+#ifdef _WIN32
+std::optional<SpnegoToken> TryCreateMitToken(const std::string& service,
+                                             const std::string& host) {
+  return GssapiTokenProvider("").TryCreate(service, host);
 }
+#endif
 
 }  // namespace arrow::flight::sql::odbc

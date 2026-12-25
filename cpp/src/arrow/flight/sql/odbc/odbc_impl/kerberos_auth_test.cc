@@ -24,7 +24,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "arrow/flight/client.h"
 #include "arrow/flight/server.h"
@@ -199,7 +201,9 @@ TEST(KerberosPropertiesTest, RejectsCredentialsWithKerberos) {
   auto factory = std::make_shared<BearerTokenMiddlewareFactory>();
   for (auto key :
        {FlightSqlConnection::UID, FlightSqlConnection::PWD, FlightSqlConnection::USER,
-        FlightSqlConnection::PASSWORD, FlightSqlConnection::TOKEN}) {
+        FlightSqlConnection::PASSWORD, FlightSqlConnection::USER_ID,
+        FlightSqlConnection::TOKEN, std::string_view("Authorization"),
+        std::string_view("aUtHoRiZaTiOn")}) {
     Connection::ConnPropertyMap properties = {
         {std::string(FlightSqlConnection::AUTH_TYPE), "kerberos"},
         {std::string(FlightSqlConnection::HOST), "flight.example.com"},
@@ -209,6 +213,40 @@ TEST(KerberosPropertiesTest, RejectsCredentialsWithKerberos) {
         << key;
   }
 }
+
+#ifdef _WIN32
+TEST(KerberosPropertiesTest, WindowsSelectsLibraryAutomatically) {
+  auto client = UnconnectedClient();
+  auto factory = std::make_shared<BearerTokenMiddlewareFactory>();
+  for (const auto* provider : {"auto", "mit", "gssapi", "sspi"}) {
+    SCOPED_TRACE(provider);
+    Connection::ConnPropertyMap properties = {
+        {"authType", "kerberos"}, {"krbProvider", provider}, {"host", "localhost"}};
+    EXPECT_NE(nullptr, FlightSqlAuthMethod::FromProperties(client, properties, factory));
+
+    properties["krbGssapiLibrary"] = R"(C:\Program Files\MIT\Kerberos\bin\gssapi64.dll)";
+    try {
+      FlightSqlAuthMethod::FromProperties(client, properties, factory);
+      FAIL() << "Expected Windows to reject krbGssapiLibrary";
+    } catch (const DriverException& error) {
+      EXPECT_NE(std::string::npos, error.GetMessageText().find("krbGssapiLibrary"));
+    }
+  }
+}
+#else
+TEST(KerberosProviderTest, RejectsUntrustedLibrary) {
+  for (const auto* path : {"../libgssapi.so", "/tmp/libgssapi.so"}) {
+    auto provider = MakeSpnegoTokenProvider(KerberosProvider::kAuto, path);
+    try {
+      provider->Create("HTTP", "localhost");
+      FAIL() << "Unexpectedly accepted " << path;
+    } catch (const DriverException& error) {
+      // A failure to load a missing library would also throw DriverException.
+      EXPECT_NE(std::string::npos, error.GetMessageText().find("krbGssapiLibrary"));
+    }
+  }
+}
+#endif
 
 TEST(KerberosPropertiesTest, InvalidValues) {
   auto client = UnconnectedClient();
@@ -251,6 +289,47 @@ TEST(KerberosPropertiesTest, NotSentAsHeaders) {
       {std::string(FlightSqlConnection::KRB_GSSAPI_LIBRARY), "libgssapi_krb5.so.2"},
   };
   const FlightCallOptions& options = connection.PopulateCallOptions(properties);
+  EXPECT_TRUE(options.headers.empty());
+  connection.Close();
+}
+
+TEST_F(KerberosLoginTest, ReconnectDropsBearerAndCustomHeaders) {
+  ASSERT_NO_FATAL_FAILURE(StartServer(/*send_bearer=*/true));
+  FlightSqlConnection connection(OdbcVersion::V_3);
+  const auto& options = connection.PopulateCallOptions({});
+  std::vector<std::string_view> missing;
+  Connection::ConnPropertyMap properties = {{"host", "localhost"},
+                                            {"port", std::to_string(server_->port())},
+                                            {"useEncryption", "false"},
+                                            {"token", "issued-by-test-server"},
+                                            {"x-session", "old"}};
+  connection.Connect(properties, missing);
+  ASSERT_EQ(kBearer, FindHeader(options.headers, "authorization"));
+  connection.Close();
+  EXPECT_TRUE(options.headers.empty());
+
+  properties.erase("token");
+  properties["x-session"] = "new";
+  connection.Connect(properties, missing);
+  EXPECT_EQ(1U, options.headers.size());
+  EXPECT_EQ("new", FindHeader(options.headers, "x-session"));
+  EXPECT_FALSE(FindHeader(options.headers, "authorization").has_value());
+  connection.Close();
+}
+
+TEST_F(KerberosLoginTest, FailedLoginDoesNotPolluteRetry) {
+  ASSERT_NO_FATAL_FAILURE(StartServer(/*send_bearer=*/true));
+  FlightSqlConnection connection(OdbcVersion::V_3);
+  const auto& options = connection.PopulateCallOptions({});
+  std::vector<std::string_view> missing;
+  Connection::ConnPropertyMap properties = {{"host", "localhost"},
+                                            {"port", std::to_string(server_->port())},
+                                            {"useEncryption", "false"},
+                                            {"token", "rejected"}};
+  EXPECT_THROW(connection.Connect(properties, missing), AuthenticationException);
+  EXPECT_TRUE(options.headers.empty());
+  properties.erase("token");
+  connection.Connect(properties, missing);
   EXPECT_TRUE(options.headers.empty());
   connection.Close();
 }

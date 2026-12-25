@@ -18,6 +18,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace arrow::flight::sql::odbc {
@@ -66,21 +67,36 @@ KerberosProvider ParseKerberosProvider(const std::string& value);
 
 /// \brief Creates a token provider.
 /// \param provider    the implementation to use.
-/// \param gssapi_lib  path of the GSSAPI library to load; empty for the default.
+/// \param gssapi_lib  system GSSAPI library on Unix. Must be empty on Windows.
 std::unique_ptr<SpnegoTokenProvider> MakeSpnegoTokenProvider(
     KerberosProvider provider, const std::string& gssapi_lib);
 
 /// \brief GSSAPI provider (also used by the kAuto provider).
 std::unique_ptr<SpnegoTokenProvider> MakeGssapiTokenProvider(
-    const std::string& gssapi_lib);
-
-/// \brief Whether the GSSAPI library loads and has default initiator credentials
-///        (a valid ticket cache). Never throws.
-bool GssapiHasCredentials(const std::string& gssapi_lib);
+    const std::string& gssapi_lib = {});
 
 #ifdef _WIN32
+/// Empty only when MIT Kerberos is absent or has no valid ticket. Configuration,
+/// credential access and service ticket errors must stop automatic selection.
+std::optional<SpnegoToken> TryCreateMitToken(const std::string& service,
+                                             const std::string& host);
+
 /// \brief SSPI provider (Windows only).
 std::unique_ptr<SpnegoTokenProvider> MakeSspiTokenProvider();
+
+/// Keep the two providers injectable so fallback can be tested without a KDC.
+class AutoTokenProvider final : public SpnegoTokenProvider {
+ public:
+  AutoTokenProvider(decltype(&TryCreateMitToken) try_mit = TryCreateMitToken,
+                    decltype(&MakeSspiTokenProvider) make_sspi = MakeSspiTokenProvider)
+      : try_mit_(try_mit), make_sspi_(make_sspi) {}
+
+  SpnegoToken Create(const std::string& service, const std::string& host) override;
+
+ private:
+  decltype(&TryCreateMitToken) try_mit_;
+  decltype(&MakeSspiTokenProvider) make_sspi_;
+};
 #endif
 
 }  // namespace arrow::flight::sql::odbc

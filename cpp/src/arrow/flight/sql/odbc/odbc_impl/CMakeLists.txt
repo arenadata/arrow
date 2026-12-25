@@ -133,9 +133,12 @@ if(WIN32)
                          ui/window.cc
                          ui/window.h
                          sspi_token_provider.cc
+                         win_kerberos.cc
+                         win_kerberos.h
                          win_system_dsn.cc)
-  # SSPI for Kerberos logins (krbProvider=sspi)
-  target_link_libraries(arrow_odbc_spi_impl PRIVATE secur32)
+  set(ODBC_WINDOWS_TEST_SOURCES win_kerberos_test.cc)
+  # SSPI, MIT installation discovery and Windows file permissions
+  target_link_libraries(arrow_odbc_spi_impl PRIVATE secur32 shell32 advapi32)
 else()
   # dlopen of the GSSAPI library for Kerberos logins
   target_link_libraries(arrow_odbc_spi_impl PRIVATE ${CMAKE_DL_LIBS})
@@ -213,6 +216,7 @@ add_arrow_test(odbc_spi_impl_test
                accessors/timestamp_array_accessor_test.cc
                flight_sql_connection_test.cc
                kerberos_auth_test.cc
+               ${ODBC_WINDOWS_TEST_SOURCES}
                flight_sql_stream_chunk_buffer_test.cc
                parse_table_types_test.cc
                json_converter_test.cc

@@ -243,7 +243,8 @@ std::unique_ptr<FlightSqlAuthMethod> FlightSqlAuthMethod::FromProperties(
   if (IsKerberos(properties)) {
     for (auto key : {FlightSqlConnection::USER, FlightSqlConnection::USER_ID,
                      FlightSqlConnection::UID, FlightSqlConnection::PASSWORD,
-                     FlightSqlConnection::PWD, FlightSqlConnection::TOKEN}) {
+                     FlightSqlConnection::PWD, FlightSqlConnection::TOKEN,
+                     std::string_view("authorization")}) {
       if (properties.find(std::string(key)) != properties.end()) {
         throw DriverException("authType=kerberos cannot be combined with " +
                               std::string(key) +

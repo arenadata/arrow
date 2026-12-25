@@ -27,42 +27,14 @@
 
 namespace arrow::flight::sql::odbc {
 
-namespace {
-
-/// GSSAPI when its ticket cache has credentials, else (or if that fails) SSPI on
-/// Windows. On other platforms GSSAPI only, so that its error says what is missing.
-class AutoTokenProvider : public SpnegoTokenProvider {
- public:
-  explicit AutoTokenProvider(std::string gssapi_lib)
-      : gssapi_lib_(std::move(gssapi_lib)) {}
-
-  SpnegoToken Create(const std::string& service, const std::string& host) override {
 #ifdef _WIN32
-    std::string mit_error =
-        "MIT Kerberos for Windows: not installed or no valid ticket (run kinit)";
-    if (GssapiHasCredentials(gssapi_lib_)) {
-      try {
-        return MakeGssapiTokenProvider(gssapi_lib_)->Create(service, host);
-      } catch (const DriverException& e) {
-        mit_error = e.GetMessageText();
-      }
-    }
-    try {
-      return MakeSspiTokenProvider()->Create(service, host);
-    } catch (const DriverException& e) {
-      throw AuthenticationException("No Kerberos login. " + mit_error + ". " +
-                                    e.GetMessageText());
-    }
-#else
-    return MakeGssapiTokenProvider(gssapi_lib_)->Create(service, host);
+SpnegoToken AutoTokenProvider::Create(const std::string& service,
+                                      const std::string& host) {
+  auto token = try_mit_(service, host);
+  if (token) return std::move(*token);
+  return make_sspi_()->Create(service, host);
+}
 #endif
-  }
-
- private:
-  std::string gssapi_lib_;
-};
-
-}  // namespace
 
 KerberosProvider ParseKerberosProvider(const std::string& value) {
   std::string v = boost::algorithm::to_lower_copy(boost::algorithm::trim_copy(value));
@@ -81,16 +53,20 @@ KerberosProvider ParseKerberosProvider(const std::string& value) {
 
 std::unique_ptr<SpnegoTokenProvider> MakeSpnegoTokenProvider(
     KerberosProvider provider, const std::string& gssapi_lib) {
-  switch (provider) {
-    case KerberosProvider::kGssapi:
-      return MakeGssapiTokenProvider(gssapi_lib);
 #ifdef _WIN32
-    case KerberosProvider::kSspi:
-      return MakeSspiTokenProvider();
-#endif
-    default:
-      return std::make_unique<AutoTokenProvider>(gssapi_lib);
+  if (!gssapi_lib.empty()) {
+    throw DriverException(
+        "krbGssapiLibrary is not supported on Windows. Remove it from the DSN or "
+        "connection string. The driver locates MIT Kerberos automatically.");
   }
+  if (provider == KerberosProvider::kAuto) return std::make_unique<AutoTokenProvider>();
+  if (provider == KerberosProvider::kSspi) return MakeSspiTokenProvider();
+#else
+  if (provider == KerberosProvider::kSspi) {
+    throw DriverException("krbProvider=sspi is only available on Windows");
+  }
+#endif
+  return MakeGssapiTokenProvider(gssapi_lib);
 }
 
 }  // namespace arrow::flight::sql::odbc

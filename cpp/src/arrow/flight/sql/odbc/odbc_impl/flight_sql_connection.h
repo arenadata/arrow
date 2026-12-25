@@ -52,6 +52,7 @@ class FlightSqlConnection : public Connection {
   Diagnostics diagnostics_;
   bool closed_;
 
+  void ResetSession();
   void PopulateMetadataSettings(const Connection::ConnPropertyMap& conn_property_map);
 
  public:
