@@ -92,11 +92,13 @@ jobs:
         working-directory: build/cpp
         run: cpack
       - name: Install ODBC MSI
+        id: install_msi
         working-directory: build/cpp
         shell: pwsh
         run: |
           $msi = @(Get-ChildItem -File -Filter 'Apache-Arrow-Flight-SQL-ODBC-*-win64.msi')
           if ($msi.Count -ne 1) { throw "Expected one ODBC MSI, found $($msi.Count)" }
+          "basename=$($msi[0].BaseName)" >> $env:GITHUB_OUTPUT
           $argsList = "/i `"$($msi[0].FullName)`" /quiet /norestart /L*v odbc-install.log"
           $setup = Start-Process msiexec.exe -ArgumentList $argsList -Wait -PassThru
           if ($setup.ExitCode -notin 0, 3010) {
@@ -125,7 +127,7 @@ jobs:
       - name: Upload ODBC DLL
         uses: actions/upload-artifact@v7
         with:
-          name: flight-sql-odbc-dll
+          name: ${{ steps.install_msi.outputs.basename }}
           path: build/cpp/release/arrow_flight_sql_odbc.dll
           if-no-files-found: error
       - name: Upload ODBC MSI
