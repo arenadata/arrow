@@ -30,6 +30,7 @@
 namespace arrow::flight::sql::odbc {
 
 class FlightSqlSslConfig;
+class BearerTokenMiddlewareFactory;
 
 /// \brief Create an instance of the FlightSqlSslConfig class, from the properties passed
 ///        into the map.
@@ -45,10 +46,13 @@ class FlightSqlConnection : public Connection {
   FlightClientOptions client_options_;
   FlightCallOptions call_options_;
   std::unique_ptr<FlightSqlClient> sql_client_;
+  // Reads the bearer token of a Kerberos login; set only for authType=kerberos.
+  std::shared_ptr<BearerTokenMiddlewareFactory> bearer_factory_;
   GetInfoCache info_;
   Diagnostics diagnostics_;
   bool closed_;
 
+  void ResetSession();
   void PopulateMetadataSettings(const Connection::ConnPropertyMap& conn_property_map);
 
  public:
@@ -63,6 +67,11 @@ class FlightSqlConnection : public Connection {
   static constexpr std::string_view PASSWORD = "password";
   static constexpr std::string_view PWD = "pwd";
   static constexpr std::string_view TOKEN = "token";
+  static constexpr std::string_view AUTH_TYPE = "authType";
+  static constexpr std::string_view KRB_SERVICE_NAME = "krbServiceName";
+  static constexpr std::string_view KRB_HOST_FQDN = "krbHostFQDN";
+  static constexpr std::string_view KRB_PROVIDER = "krbProvider";
+  static constexpr std::string_view KRB_GSSAPI_LIBRARY = "krbGssapiLibrary";
   static constexpr std::string_view USE_ENCRYPTION = "useEncryption";
   static constexpr std::string_view DISABLE_CERTIFICATE_VERIFICATION =
       "disableCertificateVerification";

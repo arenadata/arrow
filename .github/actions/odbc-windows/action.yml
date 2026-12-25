@@ -16,6 +16,7 @@
 # under the License.
 
 name: ODBC Windows Reusable
+description: Build and register the Arrow Flight SQL ODBC driver on Windows x64
 inputs:
   github-token:
     description: 'GITHUB_TOKEN for vcpkg caching'

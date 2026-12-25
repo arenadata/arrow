@@ -63,11 +63,10 @@ class SourceTest < Test::Unit::TestCase
     source
     Dir.chdir("#{@tag_name_no_rc}/python") do
       sh("python", "-m", "build", "--sdist")
-      if on_release_branch?
-        pyarrow_source_archive = "dist/pyarrow-#{@release_version}.tar.gz"
-      else
-        pyarrow_source_archive = "dist/pyarrow-#{@release_version}a0.tar.gz"
-      end
+      # PyArrow uses the upstream version without the Arenadata release suffix.
+      python_version = @release_version.sub(/\.\d+-\d+\.\d+\.\d+-\d+\z/, "")
+      python_version += "a0" unless on_release_branch?
+      pyarrow_source_archive = "dist/pyarrow-#{python_version}.tar.gz"
       assert_equal([pyarrow_source_archive],
                    Dir.glob("dist/pyarrow-*.tar.gz"))
     end

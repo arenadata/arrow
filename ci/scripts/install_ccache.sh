@@ -39,12 +39,13 @@ case $(uname) in
       exit 0
     fi
     arch=${archs[$arch]}
-    url="https://github.com/ccache/ccache/releases/download/v${version}/ccache-${version}-windows-${arch}.zip"
+    package="ccache-${version}-windows-${arch}"
+    url="https://github.com/ccache/ccache/releases/download/v${version}/${package}.zip"
     pushd /tmp/ccache
     curl --fail --location --remote-name "${url}"
-    unzip -j "ccache-${version}-windows-${arch}.zip"
-    chmod +x ccache.exe
-    mv ccache.exe "${prefix}/bin/"
+    cmake -E tar xf "${package}.zip" "${package}/ccache.exe"
+    chmod +x "${package}/ccache.exe"
+    mv "${package}/ccache.exe" "${prefix}/bin/"
     popd
     ;;
   *)
